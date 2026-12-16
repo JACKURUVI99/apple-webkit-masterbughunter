@@ -1165,3 +1165,95 @@ When hunting Apple WebKit/kernel vulnerabilities:
 8. **Quick pattern matching** - Use Part 8
 
 **Remember**: This skill is for defensive research and authorized testing only. Always follow responsible disclosure practices.
+
+---
+
+## Part 9: Timing, Crypto and Kernel Zero-Day Intel (public reports, added 2026-12-16)
+
+> Source: web search of public news and research pages. Items marked [UNVERIFIED] came from secondary outlets or search snippets only. Confirm each against Apple's advisory, NVD or the original paper before citing it in a report.
+
+### 9.1 Kernel (XNU) zero-days exploited in the wild
+
+```yaml
+CVE-2021-30869:
+  component: XNU
+  type: Type confusion
+  note: Reported by Google; chained with an N-day WebKit RCE
+CVE-2023-32434:
+  component: XNU virtual memory
+  type: Integer overflow
+  chain: Operation Triangulation
+  primitive: Arbitrary kernel read/write
+CVE-2023-42824:
+  component: XNU
+  type: Privilege escalation
+  note: Reported as the 17th exploited Apple zero-day of 2023
+CVE-2025-24201:
+  note: WebKit zero-day used to open the door, followed by a kernel bug  [UNVERIFIED on kernel half; check Apple advisory]
+```
+
+Hunting lesson: Safari-to-kernel chains pair a WebKit bug with an XNU bug (vm_map integer overflow, type confusion). Variant-analyse every XNU VM and Mach IPC patch.
+
+### 9.2 Timing and microarchitectural side channels (Apple silicon)
+
+| Attack | Year | Mechanism | Affected | Browser relevance |
+|--------|------|-----------|----------|-------------------|
+| GoFetch | 2024 | Data memory-dependent prefetcher (DMP) breaks constant-time crypto | M1, M2, M3 | Key extraction; DMP cannot be disabled on M1/M2, can on M3 |
+| SLAP | 2025 | Load Address Predictor speculation | M2, A15 and similar | Safari and Chrome data theft, no malware needed |
+| FLOP | 2025 | Load Value Predictor speculation | M3, M4, A17 (sources disagree on exact list) | Safari and Chrome data theft |
+
+Open questions to test: whether Apple shipped mitigations for SLAP/FLOP, and whether Safari's timer-precision limits still stop them. Our iPad (M2, iPadOS 27.2.1) is in SLAP scope. Note SharedArrayBuffer is disabled in this Safari build, which removes the high-resolution counter that these attacks usually use.
+
+Bounty note: a pure hardware side channel with a working browser data-leak PoC is a different report class from a JSC memory bug. Report with a measured leak rate, not theory.
+
+### 9.3 Crypto-related
+
+- CVE-2016-4711: CoreCrypto leaked cleartext when the same buffer was used for input and output (old, fixed in iOS 10). Pattern: buffer-aliasing in crypto APIs.
+- CVE-2026-86950 [UNVERIFIED, from a search snippet]: CoreGraphics memory corruption fixed in iOS 26.7.1, said to be exploited in targeted attacks; a security firm discussed wallet-theft links but did not prove attribution.
+- No recent corecrypto-specific CVE was found. Hunting angle: constant-time violations, DMP-sensitive code paths, buffer aliasing, PRNG state handling across threads.
+
+### 9.4 Next hunting actions
+
+1. Pull Apple security notes for XNU entries 2023-2026 and diff the fixes for variants.
+2. Check whether SLAP/FLOP style timing works from Safari on the M2 iPad with performance.now() resolution limits.
+3. Audit corecrypto for constant-time assumptions that DMP breaks.
+
+---
+
+## Part 10: JSC/WebKit 2025–2026 Report Intel, Round 2 (added 2026-12-16)
+
+Sources: red.anthropic.com CVD, ZDI advisories, qriousec, oss-security, Starlabs wkmon, Apple Safari 26.x notes, WebKit Bugzilla.
+Honesty note: about 40 distinct items reviewed this round, not 1000. Apple advisories are mostly generic one-liners, so root causes below are only as good as the cited source. [UNVERIFIED] = author's own claim, not reproduced.
+
+### 10.1 Bugs with real root-cause detail (best variant-analysis seeds)
+
+| Ref | Class | Root cause | Variant idea |
+|---|---|---|---|
+| ANT-2026-K6DHGAYS (fixed 2026-05-30, public 2026-08-17) | FTL heap OOB r/w, `FTLOperations.cpp:95` `operationPopulateObjectInOSR` | Allocation sinking defers `PhantomNewArrayWithButterfly` materialization to OSR exit. If `haveABadTime()` fires between Materialize and Populate, butterfly is Contiguous but populated via ArrayStorage path, so `putDirectIndex` overflows. Upstream regression: `JSTests/stress/ftl-osr-exit-phantom-new-array-with-butterfly-having-a-bad-time.js` | Other phantom/sunk allocations (`PhantomNewObject`, `PhantomCreateRest`, `PhantomSpread`, `PhantomNewArrayBuffer`) with a bad-time or structure-watchpoint trigger between materialize and populate |
+| WebKit Bug 312664 (Apr 2026) | DFG sinking, holes in sunk double arrays | Hole read gives NaN-boxed value rather than `undefined`; write-barrier check uses compile-time indexing type, so no barrier after type change | `new Array(n)` with doubles in a hot loop; compare interpreter vs FTL output |
+| ZDI-26-057 / CVE-2025-46298 | FTL new-array materialization type confusion (CVSS 8.8) | Details not public | Same family as the K6DHGAYS area |
+| ZDI-26-610 / CVE-2026-64715 | B3 ReduceStrength, labelled UAF (Aug 2026) | "No existence validation before operating on object" | Audit `B3ReduceStrength.cpp` for a Value replaced or removed mid-pass |
+| ZDI-25-1126 / CVE-2025-43501 | JSC HashTable expansion integer overflow | Overflow before the write | Audit capacity math in JS Map/Set/WeakMap rehash and `HashTable::expand` |
+| qriousec jsc-uninit (Jan 2024) | Uninit read, `JSArray::fastToReversed` | `Butterfly::optimalContiguousVectorLength` rounds vector length up, only `length` slots are initialised, so the tail holds stale heap data | Check the same tail-init gap in `toSorted`, `toSpliced`, `with`, `flat`, `slice` and `concat` fast paths. Public repro: `[-1n].toReversed()[2]` |
+| Starlabs CVE-2026-43658 | Wasm UAF in callsite repatching | Callee freed by compiler thread mid-repatch (analysis partly inferred) | Concurrent tier-up vs. instance teardown |
+| Starlabs CVE-2026-28947 | `JSWebAssemblyInstance` destructor ordering UAF | Destruction order shows up as a GC-time crash | GC timing, no heap shaping needed |
+| Starlabs CVE-2026-43712 | Wasm Global/Table `TypeDefinition` outlives module | GC timing | Wasm GC types vs. module lifetime |
+| Starlabs CVE-2026-43716 | Resizable ArrayBuffer after Wasm.Memory GC | Regression test covers resize after the Memory is collected | Resizable buffers combined with Wasm memory.grow |
+| oss-security 2025-12-26 (iOS 26.2) [UNVERIFIED] | Claimed 32-bit wrap in `index*elementSize` vs Gigacage | Author's own reasoning. The PoC offset (0xFFFFFFFE) is far beyond the 1024-byte buffer, so it most likely throws RangeError. Treat as probably not a bug | Only worth a check against the Wasm `offset=` plus wrapping i32.add path |
+
+### 10.2 What the 2025–2026 data says about where bugs are
+- JIT bugs cluster in FTL/DFG object allocation sinking, OSR exit materialization, and B3 strength reduction. Patch cadence is roughly monthly.
+- Wasm lifetime and teardown (GC, compiler threads, Memory/Table/Global) is the second cluster. These crash easily, but they are timing-driven and hard to make reliable.
+- Anthropic-credited finds (ANT-2026-*, CVE-2026-64757, CVE-2026-28907/28958) show AI-assisted code audit now finds JSC bugs. Source-diff and patch review is the productive method. Black-box JS probing on-device is not.
+- Kernel/GPU: DarkSword stage CVEs (CVE-2025-43510 COW bypass, CVE-2025-43520 VFS race), CVE-2025-24118 (SMR cred race, macOS), CVE-2026-28969 (IOTimeSyncFamily UAF race), XNU AIO kevent double-free (fixed iOS 26.3, CVE ID unconfirmed), ANGLE OOB writes (CVE-2025-6558, CVE-2026-14397 are Chromium-side), CVE-2026-28859 (GPU process memory, secondary source).
+- Pwn2Own: no 2025/2026 Safari writeups found. The best public ZDI Safari writeups are 2017–2019 (older patterns, mostly mitigated).
+
+### 10.3 Consequences for this device (iPadOS 27.2.1, M2)
+- Everything above was fixed in builds before 27.2.1. They are variant seeds, not live bugs.
+- A bounty-eligible find needs a *new* bug in current WebKit. Fastest path is a local jsc build from current WebKit source plus Fuzzilli and targeted stress tests derived from 10.1, then confirm any crash on the device.
+- On-device probing over Web Inspector hangs under heavy JIT loops. Do JIT-heavy work in a local jsc build and only confirm on the iPad.
+
+### 10.4 Next actions
+1. Build current WebKit jsc locally (`Tools/Scripts/build-jsc --jsc-only --release`). Write tests for the 10.1 variant ideas, run with `--useConcurrentJIT=false --thresholdForFTLOptimizeAfterWarmUp=...` and `--validateGraph=true`.
+2. Grep the tail-init pattern across `ArrayPrototype.cpp` fast paths.
+3. Read `DFGObjectAllocationSinkingPhase.cpp` and `FTLOperations.cpp` against the K6DHGAYS fix commit `eba64ef44de395091d66bdfdf1c2b1f0f4983c56`.
