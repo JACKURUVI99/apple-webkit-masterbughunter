@@ -1311,3 +1311,56 @@ Parser differentials, cache poisoning, Unicode normalization, ORM leakage, side 
 - No 2025–2026 public iCloud IDOR/SSRF writeups found. The best public reference is still Sam Curry et al., "We Hacked Apple for 3 Months" (2020; 55 bugs, 11 critical, $288,500; wormable stored XSS, SSRF).
 - Only test assets in Apple's published bounty scope, with accounts you own. Read the rules first.
 - Highest-yield transfers: OIDC/Sign-in-with-Apple validation gaps (11.1), IDOR on object IDs (11.2), URL-fetch features (11.5).
+
+---
+
+## Part 12: Crypto-Based + API-Based Intel, Round 2 (added 2026-12-16)
+
+Coverage honesty: 16 parallel searches, ~230 result links, ~45 items with usable detail. NOT 5000 documents. Many sources are aggregators/blogs; verify vs NVD/vendor advisory. Some CVE IDs in aggregators have malformed formats (e.g. 6-digit 2026 IDs): treat as [UNVERIFIED].
+
+### 12.1 Crypto library bugs (2026)
+| Ref | Class | Note |
+|---|---|---|
+| OpenSSL CVE-2026-54872 (Sep 2026) | ECDSA timing side channel, non-constant-time BIGNUM padding of secret scalar on generic-curve path | Affects Brainpool/generic prime curves; NOT P-256/384/521 or FIPS. Many signatures + lattice/HNP recovers key |
+| OpenSSL CVE-2026-31790 (Apr 2026) | RSA KEM exposes uninitialised memory | Affects 3.0 and 3.3–3.6 incl. FIPS; BoringSSL not affected (post-fork) |
+| OpenSSL CVE-2026-34182 / BoringSSL adv. CVE-2026-45447 | CMS AuthEnvelopedData forged-message input validation; PKCS7_verify() heap UAF (high) | Parsers (CMS/PKCS7) are the bug-dense part of crypto libs |
+| wolfSSL CVE-2026-8720 | HMAC-BLAKE2 ignores message when key > block size | Fixed 5.9.2 |
+| wolfSSL CVE-2026-6331 | Zero-length / truncated HMAC tag accepted in EVP_DigestVerifyFinal | Classic "length not enforced" verify bug |
+| Mbed TLS CVE-2026-25835 | PRNG seed misuse (before 3.6.6) | |
+| CVE-2024-1544 (wolfSSL) | ECDSA nonce bias from truncation/reduction control-flow leak | ~15-bit bias on SECP160R1; lattice-recoverable |
+| arXiv 2602.01491 (Feb 2026) | Sleep-induced power spikes leak 20 nonce bits | RustCrypto, BearSSL, GoCrypto on ARM/RISC-V; bypasses constant-time+masking [physical access] |
+| Trail of Bits `elliptic` (JS) Nov 2025 | Missing bounds/length checks in ECDSA verify | Wycheproof vectors found it; one bug unfixed after 90 days |
+| ToB reviews 2026: Anza BLS, NEAR robust ECDSA, BSV TS-SDK | Rogue-key (no PoP), missing length check, no low-s enforcement; 27 issues in BSV | |
+
+Padding oracles: ePrint 2026/2414 "Reverse-Bleichenbacher" (far fewer queries when secret is a fraction of plaintext, e.g. TLS PMS); ePrint 2026/2901 bit-by-bit oracle; Marvin and "9 Lives of Bleichenbacher's CAT" remain relevant. CVE-2026-42768 generic Bleichenbacher oracle (affected product not confirmed). Test any server still allowing RSA key exchange or PKCS#1 v1.5 decrypt.
+
+Post-quantum: no 2026-assigned ML-KEM CVE found; KyberSlash (CVE-2024-37880, Clang-dependent timing) and 2026 EM/power single-trace papers (ePrint 2026/2137, 2026/1851). Compiler-introduced timing leaks (division/branches) are the practical software angle.
+
+### 12.2 Apple crypto surface
+- No CVE naming corecrypto, CryptoKit or Secure Enclave found for 2025–2026 (check Apple security notes by component name).
+- **swift-crypto (Apple, open source, auditable on Linux):** CVE-2026-28815 (X-Wing HPKE decapsulation accepts ciphertext without enforcing fixed length, memory-safety, Apr 2026) and CVE-2026-43823 (double-free in public-key handling, CVSS 7.5, fixed 4.5.1). Strong sibling-hunting target: other HPKE/KEM decaps and key-import paths (length checks, ownership).
+- iMessage PQ3 / Advanced Data Protection: no independent flaw found; Apple's design is additive (must break classical + PQ). Last public iMessage crypto flaw: Green et al. 2016.
+- **Sign in with Apple 2020 ($100,000, Bhavuk Jain):** Apple's token endpoint issued a signed JWT for an email without checking the requester was the authenticated account, so third-party account takeover. Template for 11.1: always test "is the token bound to the authenticated principal".
+
+### 12.3 Passkeys / WebAuthn (2026)
+- SpecterOps "Pass-the-Passkey" (Black Hat 2026): signed assertions logged by Windows (CVE-2026-34348) + Entra reusing assertions (JWT used as challenge instead of random nonce); Microsoft mitigated Jul 2026.
+- Unit 42 synced-passkey attack (Google Password Manager); SquareX malicious-extension/XSS WebAuthn hijack; BleepingComputer: 39 documented passkey compromise methods (mostly endpoint/impl, not FIDO2 crypto).
+- Test: challenge randomness and single-use, origin/rpId checks, assertion replay, counter handling.
+
+### 12.4 Real World Crypto 2026 / research
+- TEE.fail (RWC 2026): DDR interposition recovers keys from AMD/Intel TEEs with hobbyist hardware. Relevant to PCC-style trust assumptions.
+- RWC 2026: 27 attacks across Bitwarden, LastPass, Dashlane, plus key-leak and vault-failure talks.
+- cr.yp.to 2026-06: ML-DSA implementation bugs ("non-conformant signatures" in another library).
+
+### 12.5 API-based (additional)
+- **Hardcoded keys in mobile apps:** 42.5% of 5,000 Play apps had hardcoded secrets; >156,000 iOS apps leaked ~815,000 secrets (Cybernews, vendor figure); LLM-key study (arXiv 2606.12212): JWT token leakage 48%, unauthenticated backend proxy 33%, plaintext key 19%. Google Maps keys gained Gemini privileges after API enablement (CloudSEK). Test: extract keys from IPA/APK, check scope and whether new APIs got enabled on the same project.
+- **TLS validation in apps:** Joyland AI (accepts any cert), OpenClaw iOS (pins not enforced in Control UI WebViews), Xiaomi FDS SDK CVE-2026-26214 (hostname verification off despite pinning), TP-Link apps CVE-2025-9293, ICRTouch (no pinning). Test WebViews and SDKs separately from the main networking stack.
+- **Mass assignment / BOPLA:** 25 of 100 REST APIs prone (2024 arXiv); chain pattern: extra JSON key (role/email/verified) + missing re-auth on email change = ATO.
+- **Race conditions:** limit-overrun is the most common bounty race class; single-packet attack (Kettle 2023). 2026 real cases: Parse Server single-use MFA recovery code bypass via concurrent requests; Wazuh API brute-force protection bypass via race in attempt tracking; HackerOne race in OAuth2 implementations ($2,500). Confirm only if >=3/3 reruns on fresh state show duplicate writes.
+- **Rate-limit bypass:** `X-Forwarded-For` header spoofing (Snapchat report, $0 = low value alone).
+- **MCP/AI-agent APIs (2026):** ~30–40 CVEs in 60 days (secondary count): command injection dominant (aws-mcp-server CVE-2026-5058, CVSS 9.8), unauthenticated install endpoint bound to 0.0.0.0 (MCPJam CVE-2026-23744), STDIO design flaw to RCE (CSA/OX), Anthropic mcp-server-git CVE-2025-68143/68144/68145, LiteLLM CVE-2026-30623. IDs conflict across sources; verify.
+
+### 12.6 Concrete leads for this user's setup (Linux + iPad, no Mac)
+1. Audit **swift-crypto** source (HPKE/X-Wing decaps, key import/export, public-key ownership) for siblings of CVE-2026-28815 / 43823. Open source, buildable on Linux, ASan/fuzz-friendly. Confirm Apple bounty scope before investing.
+2. OIDC/Sign-in-with-Apple-style token binding checks (11.1 + 12.2) on assets in Apple's published scope only.
+3. TLS/ATS/pinning gaps in third-party iOS apps are NOT Apple bounty (third-party), report to the vendor's program instead.
