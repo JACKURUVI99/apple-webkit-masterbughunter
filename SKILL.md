@@ -1257,3 +1257,57 @@ Honesty note: about 40 distinct items reviewed this round, not 1000. Apple advis
 1. Build current WebKit jsc locally (`Tools/Scripts/build-jsc --jsc-only --release`). Write tests for the 10.1 variant ideas, run with `--useConcurrentJIT=false --thresholdForFTLOptimizeAfterWarmUp=...` and `--validateGraph=true`.
 2. Grep the tail-init pattern across `ArrayPrototype.cpp` fast paths.
 3. Read `DFGObjectAllocationSinkingPhase.cpp` and `FTLOperations.cpp` against the K6DHGAYS fix commit `eba64ef44de395091d66bdfdf1c2b1f0f4983c56`.
+
+---
+
+## Part 11: Web/API Zero-Day & CVE Intel, 2026 (added 2026-12-16)
+
+Coverage honesty: 10 parallel searches, ~150 result links surfaced, ~35 distinct bugs/techniques with usable detail. NOT 3000 documents. Most sources are secondary (vendor blogs, aggregators); verify against NVD/vendor advisory before citing. [UNVERIFIED] = single weak source.
+Relevance to Apple: web/API bugs apply to Apple's server-side scope (iCloud, apple.com, Sign in with Apple, PCC). Payouts: RCE up to $100K, iCloud unauthorized data access up to $1M, logic/IDOR/SSRF/ATO $50K, XSS/CSRF $40K, data exposure $30K.
+
+### 11.1 Auth / OAuth / OIDC / JWT (highest relevance: Sign in with Apple is OIDC)
+| Ref | Pattern | Test idea |
+|---|---|---|
+| Authlib CVE-2026-27962 / 28802 / 28498 | JWK header injection; `alg:none`; fail-open ID-token hash check | Does the verifier accept attacker-supplied JWK/`jku`, `alg:none`, or a missing `at_hash`/`c_hash`? |
+| WSO2 CVE-2026-5430 | Tokens signed with algorithms outside the configured set accepted | Algorithm-confusion (RS256 to HS256 with the public key) |
+| WP Azure AD SSO CVE-2026-2628 | id_token signature not verified; flow confusion | Replace id_token with an unsigned or self-signed one |
+| OpenOLAT CVE-2026-31946 | Forged JWT in the OIDC implicit flow | Implicit-flow endpoints that skip signature verification |
+| AshAuthentication CVE-2026-49757 | Account linked by email, not `iss`+`sub` | Register at the IdP with the victim's email, then log in |
+| Keycloak CVE-2026-14781; Budibase | `email_verified` mishandled or ignored | Unverified-email claim = account takeover |
+| n8n CVE-2026-59208 (WorkOS summary) | `sub` matched across tenants, no issuer check | Cross-tenant subject collision |
+| miniOrange CVE-2026-57807 | Alternate OAuth path triggers password recovery for any account | Hunt side endpoints that bypass the main auth flow |
+| Pocket ID CVE-2026-43983 | Refresh token works after revocation/disable | Revocation not enforced on refresh |
+| RabbitMQ CVE-2026-5721 | Legacy management endpoint returns OAuth client secret unauthenticated | Old/undocumented endpoints leaking secrets |
+| Rocket.Chat (HackerOne, Jul 2026) | SAML XML Signature Wrapping auth bypass | XSW against any SAML SP |
+
+### 11.2 API authorization
+- BOLA/IDOR dominates real findings: 107 fully-classified HackerOne IDOR reports (2021–2026) in a May 2026 arXiv study; action-level BOLA (modifying another user's objects) was the largest class. Sources disagree on exact percentages. [verify in the paper]
+- OWASP API Top 10: 2023 edition still current (BOLA #1). Web Top 10 2026 adds supply-chain failures. Treat both as unverified until checked on owasp.org.
+- Test method: two accounts; replay every state-changing request with the other account's object IDs; test ID in path, body, header, GraphQL variables, and batched ops.
+
+### 11.3 GraphQL
+- Parse Server CVE-2026-30854: introspection limit bypass via nested inline fragments (CWE-863).
+- Hot Chocolate CVE-2026-40324: parser stack overflow DoS with ~40 KB doc (DoS only).
+- Pattern: guards on query root not applied to nested resolvers/aliases (Hasura CVE-2022-46792, wasmCloud CVE-2023-26489).
+- Pattern [UNVERIFIED]: introspection blocked only for `application/json` POST, but allowed via GET or `x-www-form-urlencoded`.
+- Taskcluster (Mozilla, Aug 2026, $12,000): unauthenticated RCE via GraphQL filter argument. [Telegram mirror, verify on HackerOne]
+
+### 11.4 Deserialization / RCE (exploited or critical in 2026)
+- KnowledgeDeliver CVE-2026-5426: hardcoded ASP.NET machineKey to ViewState deserialization RCE; exploited as zero-day (Mandiant).
+- PTC Windchill (CISA KEV, Jun 2026): deserialization RCE. Idunno.AntiCsrf: unauth RCE, exploited.
+- Qwik CVE-2026-27971: unauth RCE via RPC deserialization (CVSS 9.8). FOSSBilling CVE-2026-28496: auth bypass + Twig SSTI to pre-auth RCE.
+- 2025 carry-overs: SharePoint CVE-2025-53770/53771, React Server Components CVE-2025-55182.
+- CISA KEV 2026 additions include Drupal (core), Magento Cache Warmer, Langflow, SolarWinds WHD (likely zero-day since Dec 2025).
+
+### 11.5 SSRF / request smuggling
+- LMDeploy CVE-2026-33626: URL fetcher with no private-IP check; attackers hit AWS IMDS within ~13h of disclosure. Test every "fetch this URL / image / webhook / import" feature for 169.254.169.254, redirects, DNS rebinding.
+- Craft CMS CVE-2026-25494: SSRF to AWS metadata via hex-encoded address trick.
+- Pingora CVE-2026-2833/2835/2836: HTTP/1.x request smuggling and cache poisoning (Cloudflare, Mar 2026).
+
+### 11.6 Research themes (PortSwigger 2025 list is secondary-sourced)
+Parser differentials, cache poisoning, Unicode normalization, ORM leakage, side channels, error-based injection; ETag length leak; cross-site WebSocket hijacking. Official list: portswigger.net/research/top-10-web-hacking-techniques-of-2025.
+
+### 11.7 Apple web scope notes
+- No 2025–2026 public iCloud IDOR/SSRF writeups found. The best public reference is still Sam Curry et al., "We Hacked Apple for 3 Months" (2020; 55 bugs, 11 critical, $288,500; wormable stored XSS, SSRF).
+- Only test assets in Apple's published bounty scope, with accounts you own. Read the rules first.
+- Highest-yield transfers: OIDC/Sign-in-with-Apple validation gaps (11.1), IDOR on object IDs (11.2), URL-fetch features (11.5).
